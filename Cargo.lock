@@ -3,6 +3,11 @@
 version = 4
 
 [[package]]
+name = "berylx"
+version = "0.1.0"
+source = "git+https://github.com/minamorl/berylx-rs?rev=015b1d9aff838753f73418d487ea5b4988392e4c#015b1d9aff838753f73418d487ea5b4988392e4c"
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -125,6 +130,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "zen"
 version = "0.1.0"
 dependencies = [
+ "berylx",
  "serde",
  "serde_json",
 ]
