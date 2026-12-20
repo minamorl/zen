@@ -1,6 +1,7 @@
 //! Editor core subsystems.
 
 pub mod collab;
+pub mod doc;
 pub mod edit;
 pub mod interop;
 pub mod text;
