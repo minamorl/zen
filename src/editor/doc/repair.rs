@@ -332,6 +332,7 @@ pub fn repair(before: &Doc, after: Doc) -> Result<(Doc, Vec<RepairRule>), Repair
 }
 
 #[cfg(test)]
+#[allow(non_snake_case)] // test names follow the alg__ naming convention (design-test-system.md)
 mod tests {
     use super::*;
     use crate::editor::doc::gravity;

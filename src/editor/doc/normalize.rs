@@ -165,6 +165,7 @@ pub fn normalize_doc(doc: &super::value::Doc) -> (super::value::Doc, StructureDe
 }
 
 #[cfg(test)]
+#[allow(non_snake_case)] // test names follow the alg__ naming convention (design-test-system.md)
 mod tests {
     use super::*;
     use crate::editor::doc::value::{block, Doc, Meta};

@@ -38,4 +38,5 @@ pub mod vocab;
 #[cfg(test)]
 mod laws;
 #[cfg(test)]
+#[allow(non_snake_case)] // test names follow the alg__ naming convention (design-test-system.md)
 mod laws_phase1;

@@ -722,6 +722,7 @@ fn clear_mark(
 }
 
 #[cfg(test)]
+#[allow(non_snake_case)] // test names follow the alg__ naming convention (design-test-system.md)
 mod tests {
     use super::*;
     use crate::editor::doc::value::block;
