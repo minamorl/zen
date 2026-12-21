@@ -20,23 +20,34 @@
 //! structure repair ([`repair`]), structure deltas ([`delta`]) and the
 //! structure journal with structural selective undo ([`journal`]). The
 //! full Markdown importer/exporter (Phase 2) is later work.
+//!
+//! Lane E2 adds the state layer on top: the selection as gravity-carrying
+//! marks on `DocState` ([`selection`]) with its transport laws, and the
+//! bundled undo/redo wiring that ties the text transaction, the
+//! structure journal and the selection snapshots into a single undoable
+//! step ([`history`]).
 
 pub mod apply;
 pub mod coord;
 pub mod delta;
 pub mod gravity;
+pub mod history;
 pub mod journal;
 pub mod markdown;
 pub mod node_id;
 pub mod normalize;
 pub mod project;
 pub mod repair;
+pub mod selection;
 pub mod span;
 pub mod value;
 pub mod vocab;
 
 #[cfg(test)]
 mod laws;
+#[cfg(test)]
+#[allow(non_snake_case)] // test names follow the alg__ naming convention (design-test-system.md)
+mod laws_e2;
 #[cfg(test)]
 #[allow(non_snake_case)] // test names follow the alg__ naming convention (design-test-system.md)
 mod laws_phase1;

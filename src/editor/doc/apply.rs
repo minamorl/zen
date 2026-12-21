@@ -37,10 +37,12 @@
 use super::coord::{scalar_len, ScalarPos};
 use super::delta::{apply_delta, diff_docs, splice_text, StructureDelta};
 use super::gravity;
+use super::history::{DocHistory, HistoryEntry};
 use super::journal::{JournalTxnId, StructureJournal};
 use super::node_id::{NodeId, NodeIdAllocator};
 use super::normalize::normalize_structure;
 use super::repair::{repair, RepairError};
+use super::selection::Selection;
 use super::span::{BlockSpan, InlineSpan, ScalarChange};
 use super::value::{Doc, InvariantViolation, Meta, Structure};
 use super::vocab::{BlockKind, InlineKind};
@@ -148,17 +150,22 @@ pub struct Transaction {
 }
 
 /// The document state the entry point operates on: the document value,
-/// its NodeId allocator, and the structure journal.
+/// its NodeId allocator, the structure journal, the selection (state,
+/// not document content — design section 2.1; see [`super::selection`])
+/// and the undo/redo wiring (see [`super::history`]).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DocState {
     pub doc: Doc,
     pub allocator: NodeIdAllocator,
     pub journal: StructureJournal,
+    pub selection: Selection,
+    pub history: DocHistory,
 }
 
 impl DocState {
     /// A state over an existing (valid) document; the allocator continues
-    /// after the highest NodeId present.
+    /// after the highest NodeId present. The selection starts as a caret
+    /// at position 0 and the history is empty.
     pub fn new(doc: Doc) -> Self {
         let highest = doc
             .structure
@@ -171,6 +178,8 @@ impl DocState {
             doc,
             allocator: NodeIdAllocator::after(highest),
             journal: StructureJournal::new(),
+            selection: Selection::caret(0),
+            history: DocHistory::new(),
         }
     }
 
@@ -181,6 +190,23 @@ impl DocState {
             Structure::default(),
             Meta::default(),
         ))
+    }
+
+    /// Replaces the selection (a host action, not a transaction: it is
+    /// not journalled and does not touch the undo/redo stacks). Both
+    /// endpoints must lie within the current text.
+    pub fn set_selection(&mut self, selection: Selection) -> Result<(), DocError> {
+        let len = self.doc.scalar_len();
+        for mark in [&selection.anchor, &selection.head] {
+            if mark.pos > len {
+                return Err(DocError::InvalidRange {
+                    start: mark.pos,
+                    end: mark.pos,
+                });
+            }
+        }
+        self.selection = selection;
+        Ok(())
     }
 }
 
@@ -198,7 +224,20 @@ pub fn apply(state: &DocState, op: Op) -> Result<(DocState, Transaction), DocErr
     planned.doc.structure = structure;
     planned.doc.validate().map_err(DocError::Invariant)?;
     let delta = diff_docs(&before, &planned.doc);
+    // Lane E2: the selection is transported through the transaction's
+    // recorded text delta (structure-only transactions leave it alone),
+    // and the commit is recorded as one bundled undoable step.
+    let selection_before = state.selection.clone();
+    planned.selection = match &delta.text {
+        Some(text) => selection_before.transported(text),
+        None => selection_before.clone(),
+    };
     let id = planned.journal.record(delta.clone());
+    planned.history.record_commit(HistoryEntry {
+        txn: id,
+        selection_before,
+        selection_after: planned.selection.clone(),
+    });
     Ok((planned, Transaction { id, delta }))
 }
 
