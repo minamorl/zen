@@ -42,6 +42,7 @@ pub enum SessionError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::workspace::annotations::AnnotationLayer;
     use crate::editor::{
         collab::{
             checkpoints::{CheckpointOp, CheckpointState},
@@ -115,6 +116,7 @@ mod tests {
             .set_overlay(
                 actor,
                 Annotation {
+                    layer: AnnotationLayer::Presentation,
                     key: AnnotationKey {
                         buffer,
                         namespace: NamespaceId::new(1),
@@ -319,6 +321,7 @@ mod tests {
                         .set_overlay(
                             actor,
                             Annotation {
+                                layer: AnnotationLayer::Presentation,
                                 key: AnnotationKey {
                                     buffer,
                                     namespace: NamespaceId::new(9),
@@ -572,6 +575,7 @@ mod tests {
                     let text = session.read(actor, buffer).unwrap().clone();
                     let point = text.validate_offset(1).unwrap();
                     let annotation = Annotation {
+                        layer: AnnotationLayer::Presentation,
                         key: key(buffer),
                         owner: actor,
                         span: ByteSpan::empty_at(point),

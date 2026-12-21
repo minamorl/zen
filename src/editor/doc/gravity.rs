@@ -27,7 +27,7 @@ use crate::editor::text::anchors::Affinity;
 use crate::editor::text::span::SpanError;
 use crate::editor::text::utf8::Text;
 use crate::editor::workspace::annotations::{
-    Annotation, AnnotationId, AnnotationKey, CollapsePolicy, NamespaceId,
+    Annotation, AnnotationId, AnnotationKey, AnnotationLayer, CollapsePolicy, NamespaceId,
 };
 
 /// The gravity assignment of one span: one affinity per endpoint plus the
@@ -168,6 +168,7 @@ fn build_annotation(
     label: String,
 ) -> Result<Annotation, SpanError> {
     Ok(Annotation {
+        layer: AnnotationLayer::Content,
         key: AnnotationKey {
             buffer,
             namespace,

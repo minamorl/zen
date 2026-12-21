@@ -42,8 +42,8 @@ mod tests {
                 map_annotation, map_store, AnnotationMappingError, MappingRevisions, RevisionedMap,
             },
             annotations::{
-                Annotation, AnnotationError, AnnotationId, AnnotationKey, AnnotationStore,
-                CollapsePolicy, NamespaceId,
+                Annotation, AnnotationError, AnnotationId, AnnotationKey, AnnotationLayer,
+                AnnotationStore, CollapsePolicy, NamespaceId,
             },
             bookmarks::{
                 Bookmark, BookmarkError, BookmarkKey, BookmarkName, BookmarkStep, BookmarkStore,
@@ -2026,6 +2026,7 @@ mod tests {
                 let aid = ActorId::new(*actor);
                 let text = snapshot.catalog().get(bid).expect("live buffer");
                 let ann = Annotation {
+                    layer: AnnotationLayer::Presentation,
                     key: AnnotationKey {
                         buffer: bid,
                         namespace: NamespaceId::new(overlay.namespace),
@@ -2582,6 +2583,7 @@ mod tests {
         // Standalone annotation_mapping retains inverted/collapsed spans as points regardless of policy.
         let mut standalone_store = AnnotationStore::new();
         let ann = Annotation {
+            layer: AnnotationLayer::Presentation,
             key: AnnotationKey {
                 buffer: BufferId::new(0),
                 namespace: NamespaceId::new(1),
@@ -4757,6 +4759,7 @@ mod tests {
                     revision: before_close_snap.revision(),
                 };
                 let hidden_ann = |owner: ActorId| Annotation {
+                    layer: AnnotationLayer::Presentation,
                     key: AnnotationKey {
                         buffer: hidden,
                         namespace: NamespaceId::new(1),
@@ -5661,6 +5664,7 @@ mod tests {
 
         let mut anns = AnnotationStore::new();
         let valid_ann = Annotation {
+            layer: AnnotationLayer::Presentation,
             key: AnnotationKey {
                 buffer: a,
                 namespace: NamespaceId::new(1),

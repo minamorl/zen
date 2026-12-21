@@ -136,11 +136,13 @@ mod tests {
     use crate::editor::edit::ids::ActorId;
     use crate::editor::test_support::{assert_law, texts, Rng};
     use crate::editor::text::anchors::Affinity;
+    use crate::editor::workspace::annotations::AnnotationLayer;
     use crate::editor::workspace::annotations::{AnnotationKey, CollapsePolicy};
     use crate::editor::workspace::catalog::BufferCatalog;
 
     fn item(id: u64, priority: u32, span: ByteSpan) -> Annotation {
         Annotation {
+            layer: AnnotationLayer::Presentation,
             key: AnnotationKey {
                 buffer: BufferId::new(1),
                 namespace: NamespaceId::new(2),

@@ -234,6 +234,7 @@ mod tests {
     use crate::editor::test_support::{assert_law, Rng};
     use crate::editor::text::anchors::Affinity;
     use crate::editor::text::position_map::ByteReplacement;
+    use crate::editor::workspace::annotations::AnnotationLayer;
     use crate::editor::workspace::annotations::{
         AnnotationId, AnnotationKey, CollapsePolicy, NamespaceId,
     };
@@ -418,6 +419,7 @@ mod tests {
         id: u64,
     ) -> Annotation {
         Annotation {
+            layer: AnnotationLayer::Presentation,
             key: AnnotationKey {
                 buffer: BufferId::new(1),
                 namespace: NamespaceId::new(2),
