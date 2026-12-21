@@ -26,12 +26,21 @@
 //! bundled undo/redo wiring that ties the text transaction, the
 //! structure journal and the selection snapshots into a single undoable
 //! step ([`history`]).
+//!
+//! The hooks lane adds the plan-stage value transforms ([`hooks`]): the
+//! value-level adaptation of Emacs abnormal hooks / filter advice.
+//! Named pure `Op -> Result<Op, _>` values, registered on the state and
+//! folded over the operation at the single plan stage of
+//! [`apply::apply`], before compilation. No `:around` wrapping, no
+//! post-commit mutation, no post hooks (observation stays with the
+//! subscription layer).
 
 pub mod apply;
 pub mod coord;
 pub mod delta;
 pub mod gravity;
 pub mod history;
+pub mod hooks;
 pub mod journal;
 pub mod markdown;
 pub mod node_id;
@@ -48,6 +57,9 @@ mod laws;
 #[cfg(test)]
 #[allow(non_snake_case)] // test names follow the alg__ naming convention (design-test-system.md)
 mod laws_e2;
+#[cfg(test)]
+#[allow(non_snake_case)] // test names follow the alg__ naming convention (design-test-system.md)
+mod laws_hooks;
 #[cfg(test)]
 #[allow(non_snake_case)] // test names follow the alg__ naming convention (design-test-system.md)
 mod laws_phase1;
