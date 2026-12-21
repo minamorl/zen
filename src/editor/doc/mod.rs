@@ -11,18 +11,32 @@
 //! Phase 0 scope (P0-01..P0-06 plus the minimal Markdown core required by
 //! the fixed-point commit invariant): coordinate boundary, vocabulary v1,
 //! spans and NodeIds, the `Doc` value with its invariant validator,
-//! `flatten` / `tree`, and the law suites. Gravity assignment (P0-07),
-//! `normalize` (P0-08), DocOp compilation and structure repair (Phase 1),
-//! and the full Markdown importer/exporter (Phase 2) are later work; the
-//! transport/repair boundary is already fixed in [`span`].
+//! `flatten` / `tree`, and the law suites. The transport/repair boundary
+//! is fixed in [`span`].
+//!
+//! Phase 1 (lane E1) adds: the gravity assignment table (P0-07,
+//! [`gravity`]), the normalization pass (P0-08, [`normalize`]), the DocOp
+//! compiler and single value-only commit entry point ([`apply`]),
+//! structure repair ([`repair`]), structure deltas ([`delta`]) and the
+//! structure journal with structural selective undo ([`journal`]). The
+//! full Markdown importer/exporter (Phase 2) is later work.
 
+pub mod apply;
 pub mod coord;
+pub mod delta;
+pub mod gravity;
+pub mod journal;
 pub mod markdown;
 pub mod node_id;
+pub mod normalize;
 pub mod project;
+pub mod repair;
 pub mod span;
 pub mod value;
 pub mod vocab;
 
 #[cfg(test)]
 mod laws;
+#[cfg(test)]
+#[allow(non_snake_case)] // test names follow the alg__ naming convention (design-test-system.md)
+mod laws_phase1;
