@@ -98,6 +98,11 @@ pub fn undo(state: &DocState) -> Result<Option<(DocState, Transaction)>, DocErro
     planned.doc = undone;
     planned.selection = entry.selection_before.clone();
     let delta = diff_docs(&before, &planned.doc);
+    // Lane NARROW: the restriction's endpoints ride the undo's text
+    // delta, so the range stays attached to its text (undo/redo are
+    // host operations and are not themselves restriction-checked;
+    // the check gates `apply` commits).
+    planned.restriction = super::restriction::transport_opt(&state.restriction, &delta.text);
     let id = planned.journal.record(delta.clone());
     planned.history.undo_stack.pop();
     planned.history.redo_stack.push(entry);
@@ -121,6 +126,7 @@ pub fn redo(state: &DocState) -> Result<Option<(DocState, Transaction)>, DocErro
     planned.doc = redone;
     planned.selection = entry.selection_after.clone();
     let delta = diff_docs(&before, &planned.doc);
+    planned.restriction = super::restriction::transport_opt(&state.restriction, &delta.text);
     let id = planned.journal.record(delta.clone());
     planned.history.redo_stack.pop();
     planned.history.undo_stack.push(entry);

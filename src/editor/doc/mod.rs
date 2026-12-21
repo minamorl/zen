@@ -26,6 +26,13 @@
 //! bundled undo/redo wiring that ties the text transaction, the
 //! structure journal and the selection snapshots into a single undoable
 //! step ([`history`]).
+//!
+//! Lane NARROW adds the editing restriction ([`restriction`]): a
+//! labelled, mark-bracketed scalar range on `DocState` that the
+//! single commit entry point enforces as the structural scope of an
+//! edit — Emacs narrowing adapted as an *edit scope* (the range an
+//! operation may touch), not as a display filter. Export is a `Doc`
+//! projection and is unaffected by it.
 
 pub mod apply;
 pub mod coord;
@@ -38,6 +45,7 @@ pub mod node_id;
 pub mod normalize;
 pub mod project;
 pub mod repair;
+pub mod restriction;
 pub mod selection;
 pub mod span;
 pub mod value;
@@ -51,3 +59,6 @@ mod laws_e2;
 #[cfg(test)]
 #[allow(non_snake_case)] // test names follow the alg__ naming convention (design-test-system.md)
 mod laws_phase1;
+#[cfg(test)]
+#[allow(non_snake_case)] // test names follow the alg__ naming convention (design-test-system.md)
+mod laws_restriction;

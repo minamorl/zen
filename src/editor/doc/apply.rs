@@ -42,6 +42,7 @@ use super::journal::{JournalTxnId, StructureJournal};
 use super::node_id::{NodeId, NodeIdAllocator};
 use super::normalize::normalize_structure;
 use super::repair::{repair, RepairError};
+use super::restriction::Restriction;
 use super::selection::Selection;
 use super::span::{BlockSpan, InlineSpan, ScalarChange};
 use super::value::{Doc, InvariantViolation, Meta, Structure};
@@ -131,6 +132,17 @@ pub enum DocError {
     Unrepairable(InvariantViolation),
     /// A journal inverse could not be applied (structural undo).
     Delta(super::delta::DeltaError),
+    /// The operation's footprint reaches outside the state's active
+    /// restriction (see [`super::restriction`]); the carried range is
+    /// the offending footprint. Rejection is total.
+    OutsideRestriction {
+        start: usize,
+        end: usize,
+    },
+    /// A restriction clear was attempted with a label that does not
+    /// match the active restriction's label; the restriction stays
+    /// in force.
+    RestrictionLabelMismatch,
 }
 
 impl From<RepairError> for DocError {
@@ -160,6 +172,10 @@ pub struct DocState {
     pub journal: StructureJournal,
     pub selection: Selection,
     pub history: DocHistory,
+    /// The active editing restriction, if any (state, not document
+    /// content — see [`super::restriction`]). While set, [`apply`]
+    /// rejects every operation whose footprint reaches outside it.
+    pub restriction: Option<Restriction>,
 }
 
 impl DocState {
@@ -180,6 +196,7 @@ impl DocState {
             journal: StructureJournal::new(),
             selection: Selection::caret(0),
             history: DocHistory::new(),
+            restriction: None,
         }
     }
 
@@ -208,11 +225,56 @@ impl DocState {
         self.selection = selection;
         Ok(())
     }
+
+    /// Sets (or replaces) the editing restriction (a host action,
+    /// not a transaction: it is not journalled and does not touch
+    /// the undo/redo stacks — the same standing as
+    /// [`DocState::set_selection`]). Both endpoints must lie within
+    /// the current text, start before end.
+    pub fn set_restriction(&mut self, restriction: Restriction) -> Result<(), DocError> {
+        let len = self.doc.scalar_len();
+        let (start, end) = restriction.span();
+        if start > end || end > len {
+            return Err(DocError::InvalidRange { start, end });
+        }
+        self.restriction = Some(restriction);
+        Ok(())
+    }
+
+    /// Clears the editing restriction. The caller must present the
+    /// restriction's label (Emacs 29's labelled `without-restriction`
+    /// rule): a mismatched label is rejected with
+    /// [`DocError::RestrictionLabelMismatch`] and the restriction
+    /// stays in force, as does clearing when none is set.
+    pub fn clear_restriction(&mut self, label: &str) -> Result<(), DocError> {
+        match &self.restriction {
+            None => Err(DocError::NotApplicable("no restriction is set")),
+            Some(restriction) if restriction.label != label => {
+                Err(DocError::RestrictionLabelMismatch)
+            }
+            Some(_) => {
+                self.restriction = None;
+                Ok(())
+            }
+        }
+    }
 }
 
 /// The single commit entry point (design section 4.1). Plan-then-commit:
 /// on `Err` the input state is untouched.
 pub fn apply(state: &DocState, op: Op) -> Result<(DocState, Transaction), DocError> {
+    // Restriction check (lane NARROW): the single gate, here at the
+    // single entry point — never scattered into the individual
+    // operations. The operation's footprint is computed against the
+    // pre-commit document; a footprint reaching outside the active
+    // restriction is rejected before anything is planned, so the
+    // state is untouched.
+    if let Some(restriction) = &state.restriction {
+        let (start, end) = op_footprint(state, &op)?;
+        if !restriction.contains(start, end) {
+            return Err(DocError::OutsideRestriction { start, end });
+        }
+    }
     let mut planned = state.clone();
     let before = planned.doc.clone();
     match &op {
@@ -232,6 +294,9 @@ pub fn apply(state: &DocState, op: Op) -> Result<(DocState, Transaction), DocErr
         Some(text) => selection_before.transported(text),
         None => selection_before.clone(),
     };
+    // Lane NARROW: the restriction's endpoints ride the same recorded
+    // text delta, so the range stays attached to its text.
+    planned.restriction = super::restriction::transport_opt(&state.restriction, &delta.text);
     let id = planned.journal.record(delta.clone());
     planned.history.record_commit(HistoryEntry {
         txn: id,
@@ -263,8 +328,181 @@ pub fn selective_undo(
     let mut planned = state.clone();
     planned.doc = undone;
     let delta = diff_docs(&before, &planned.doc);
+    planned.restriction = super::restriction::transport_opt(&state.restriction, &delta.text);
     let id = planned.journal.record(delta.clone());
     Ok((planned, Transaction { id, delta }))
+}
+
+// ---------------------------------------------------------------------
+// Restriction footprints (lane NARROW).
+//
+// The footprint of an operation is the scalar range it reads-and-
+// writes, computed against the pre-commit document with the *same*
+// helpers the compilers use, so the check cannot drift from the
+// operation's real reach: a raw text edit's own range; for a DocOp,
+// the span of every block it names (a split or merge rewrites the
+// whole block span it acts on), the text range a deletion removes
+// (including the terminator it eats), and for an insertion both the
+// anchor block and the range the inserted text lands in.
+
+fn op_footprint(state: &DocState, op: &Op) -> Result<(usize, usize), DocError> {
+    match op {
+        Op::TextEdit(edit) => Ok((edit.start, edit.end)),
+        Op::DocOp(doc_op) => doc_op_footprint(state, doc_op),
+    }
+}
+
+fn doc_op_footprint(state: &DocState, op: &DocOp) -> Result<(usize, usize), DocError> {
+    let doc = &state.doc;
+    match op {
+        DocOp::SplitBlock { at } => Ok(match split_target(doc, *at) {
+            Some(target) => (target.start.offset(), target.end.offset()),
+            None => (*at, *at),
+        }),
+        DocOp::MergeBlocks { id } => {
+            let (first, second) = merge_pair(doc, *id)?;
+            Ok(match second {
+                Some(second) => (first.start.offset(), second.end.offset()),
+                None => (first.start.offset(), first.end.offset()),
+            })
+        }
+        DocOp::SetBlockKind { id, .. } | DocOp::SetAttrs { id, .. } => {
+            let block = find_block(doc, *id)?;
+            Ok((block.start.offset(), block.end.offset()))
+        }
+        DocOp::InsertNode { after, text, .. } => {
+            let (insert_pos, needs_leading_term, span_start, needs_trailing_term) =
+                insert_layout(doc, *after)?;
+            let body_len = scalar_len(text);
+            let new_span_start = if needs_leading_term {
+                span_start + 1
+            } else {
+                span_start
+            };
+            let text_lo = if needs_leading_term {
+                insert_pos
+            } else {
+                new_span_start
+            };
+            let text_hi = new_span_start + body_len + usize::from(needs_trailing_term);
+            let (mut lo, mut hi) = (text_lo, text_hi);
+            if let Some(anchor_id) = after {
+                let anchor = find_block(doc, *anchor_id)?;
+                lo = lo.min(anchor.start.offset());
+                hi = hi.max(anchor.end.offset());
+            }
+            Ok((lo, hi))
+        }
+        DocOp::DeleteNode { id } => delete_range(doc, *id),
+        DocOp::SetMark { start, end, .. } | DocOp::ClearMark { start, end, .. } => {
+            Ok((*start, *end))
+        }
+    }
+}
+
+/// The leaf block a split at `at` would act on (shared by the
+/// compiler and the restriction footprint).
+fn split_target(doc: &Doc, at: usize) -> Option<BlockSpan> {
+    doc.structure
+        .blocks
+        .iter()
+        .find(|b| {
+            !b.kind.is_container()
+                && !b.kind.is_zero_width()
+                && b.start.offset() < at
+                && at < b.end.offset()
+        })
+        .cloned()
+}
+
+/// The block a merge names and its following sibling, if any
+/// (shared by the compiler and the restriction footprint).
+fn merge_pair(doc: &Doc, id: NodeId) -> Result<(BlockSpan, Option<BlockSpan>), DocError> {
+    let first = find_block(doc, id)?.clone();
+    let seq = sequence_of(doc, id);
+    let idx = seq.iter().position(|n| *n == id).expect("in its sequence");
+    let second = match seq.get(idx + 1) {
+        Some(next_id) => Some(find_block(doc, *next_id)?.clone()),
+        None => None,
+    };
+    Ok((first, second))
+}
+
+/// The text range deleting `id` removes: the block's own range plus
+/// one terminator — its following terminator when it is not last,
+/// the preceding one when it is last-but-not-first, nothing extra
+/// when it is alone (shared by the compiler and the restriction
+/// footprint).
+fn delete_range(doc: &Doc, id: NodeId) -> Result<(usize, usize), DocError> {
+    let target = find_block(doc, id)?;
+    let seq = sequence_of(doc, id);
+    let idx = seq.iter().position(|n| *n == id).expect("in its sequence");
+    Ok(if seq.len() == 1 {
+        (target.start.offset(), target.end.offset())
+    } else if idx + 1 < seq.len() {
+        (target.start.offset(), target.end.offset() + 1)
+    } else {
+        (target.start.offset().saturating_sub(1), target.end.offset())
+    })
+}
+
+/// Where an insertion lands: the insertion position, whether a
+/// leading terminator must precede the new block, the new block's
+/// span start before that adjustment, and whether a trailing
+/// terminator must follow it (shared by the compiler and the
+/// restriction footprint).
+fn insert_layout(doc: &Doc, after: Option<NodeId>) -> Result<(usize, bool, usize, bool), DocError> {
+    let (insert_pos, needs_leading_term, span_start) = match after {
+        None => {
+            // Start of the top-level sequence.
+            let lo = doc
+                .top_level_blocks()
+                .first()
+                .map(|b| b.start.offset())
+                .unwrap_or(0);
+            (lo, false, lo)
+        }
+        Some(anchor_id) => {
+            let anchor = find_block(doc, anchor_id)?.clone();
+            let seq = sequence_of(doc, anchor_id);
+            let idx = seq
+                .iter()
+                .position(|n| *n == anchor_id)
+                .expect("in its sequence");
+            match seq.get(idx + 1) {
+                Some(next_id) => {
+                    let next = find_block(doc, *next_id)?;
+                    (next.start.offset(), false, next.start.offset())
+                }
+                None => {
+                    // Anchor is last: a terminator must be inserted
+                    // before the new block unless the anchor is a
+                    // zero-width block preceded only by zero-width blocks.
+                    let needs = !anchor.kind.is_zero_width()
+                        || seq[..idx].iter().any(|n| {
+                            !find_block(doc, *n)
+                                .map(|b| b.kind.is_zero_width())
+                                .unwrap_or(true)
+                        });
+                    (anchor.end.offset(), needs, anchor.end.offset())
+                }
+            }
+        }
+    };
+    // A trailing terminator is needed when a sibling follows the new
+    // block: inserting at the start of a non-empty document, or after
+    // an anchor that has a following sibling. At the very end (or in
+    // an empty document, or after a zero-width-only prefix) none is.
+    let needs_trailing_term = match after {
+        None => !doc.structure.blocks.is_empty(),
+        Some(_) => sequence_has_following(doc, after),
+    };
+    Ok((
+        insert_pos,
+        needs_leading_term,
+        span_start,
+        needs_trailing_term,
+    ))
 }
 
 // ---------------------------------------------------------------------
@@ -413,20 +651,9 @@ fn patch_attrs(kind: &BlockKind, attrs: &AttrPatch) -> Result<BlockKind, DocErro
 
 fn split_block(state: &mut DocState, at: usize) -> Result<(), DocError> {
     let doc = state.doc.clone();
-    let target = doc
-        .structure
-        .blocks
-        .iter()
-        .find(|b| {
-            !b.kind.is_container()
-                && !b.kind.is_zero_width()
-                && b.start.offset() < at
-                && at < b.end.offset()
-        })
-        .cloned()
-        .ok_or(DocError::NotApplicable(
-            "split point is not strictly inside a leaf block",
-        ))?;
+    let target = split_target(&doc, at).ok_or(DocError::NotApplicable(
+        "split point is not strictly inside a leaf block",
+    ))?;
     // Compile: insert the terminator at `at`; the first fragment keeps
     // the NodeId, the second gets a fresh one (P0-11).
     let change = ScalarChange {
@@ -467,16 +694,14 @@ fn split_block(state: &mut DocState, at: usize) -> Result<(), DocError> {
 
 fn merge_blocks(state: &mut DocState, id: NodeId) -> Result<(), DocError> {
     let doc = state.doc.clone();
-    let first = find_block(&doc, id)?.clone();
+    let (first, second) = merge_pair(&doc, id)?;
     if first.kind.is_container() || first.kind.is_zero_width() {
         return Err(DocError::NotApplicable("merge target is not a leaf block"));
     }
-    let seq = sequence_of(&doc, id);
-    let idx = seq.iter().position(|n| *n == id).expect("in its sequence");
-    let second_id = seq.get(idx + 1).copied().ok_or(DocError::NotApplicable(
+    let second = second.ok_or(DocError::NotApplicable(
         "no following sibling to merge with",
     ))?;
-    let second = find_block(&doc, second_id)?.clone();
+    let second_id = second.node;
     if second.kind.is_container() || second.kind.is_zero_width() {
         return Err(DocError::NotApplicable(
             "following sibling is not a leaf block",
@@ -525,51 +750,8 @@ fn insert_node(
         });
     }
     let doc = state.doc.clone();
-    let (insert_pos, needs_leading_term, span_start) = match after {
-        None => {
-            // Start of the top-level sequence.
-            let lo = doc
-                .top_level_blocks()
-                .first()
-                .map(|b| b.start.offset())
-                .unwrap_or(0);
-            (lo, false, lo)
-        }
-        Some(anchor_id) => {
-            let anchor = find_block(&doc, anchor_id)?.clone();
-            let seq = sequence_of(&doc, anchor_id);
-            let idx = seq
-                .iter()
-                .position(|n| *n == anchor_id)
-                .expect("in its sequence");
-            match seq.get(idx + 1) {
-                Some(next_id) => {
-                    let next = find_block(&doc, *next_id)?;
-                    (next.start.offset(), false, next.start.offset())
-                }
-                None => {
-                    // Anchor is last: a terminator must be inserted
-                    // before the new block unless the anchor is a
-                    // zero-width block preceded only by zero-width blocks.
-                    let needs = !anchor.kind.is_zero_width()
-                        || seq[..idx].iter().any(|n| {
-                            !find_block(&doc, *n)
-                                .map(|b| b.kind.is_zero_width())
-                                .unwrap_or(true)
-                        });
-                    (anchor.end.offset(), needs, anchor.end.offset())
-                }
-            }
-        }
-    };
-    // A trailing terminator is needed when a sibling follows the new
-    // block: inserting at the start of a non-empty document, or after an
-    // anchor that has a following sibling. At the very end (or in an
-    // empty document, or after a zero-width-only prefix) none is.
-    let needs_trailing_term = match after {
-        None => !doc.structure.blocks.is_empty(),
-        Some(_) => sequence_has_following(&doc, after),
-    };
+    let (insert_pos, needs_leading_term, span_start, needs_trailing_term) =
+        insert_layout(&doc, after)?;
     let inserted = if needs_leading_term {
         format!("\n{text}")
     } else if needs_trailing_term {
@@ -676,18 +858,9 @@ fn delete_node(state: &mut DocState, id: NodeId) -> Result<(), DocError> {
         })
         .map(|b| b.node)
         .collect();
-    let seq = sequence_of(&doc, id);
-    let idx = seq.iter().position(|n| *n == id).expect("in its sequence");
-    // Text removal range: the block's own range plus one terminator —
-    // its following terminator when it is not last, the preceding one
-    // when it is last-but-not-first, nothing extra when it is alone.
-    let (del_start, del_end) = if seq.len() == 1 {
-        (target.start.offset(), target.end.offset())
-    } else if idx + 1 < seq.len() {
-        (target.start.offset(), target.end.offset() + 1)
-    } else {
-        (target.start.offset().saturating_sub(1), target.end.offset())
-    };
+    // Text removal range: the block's own range plus one terminator
+    // (see `delete_range`).
+    let (del_start, del_end) = delete_range(&doc, id)?;
     let change = ScalarChange {
         start: del_start,
         end: del_end,
