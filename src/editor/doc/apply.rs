@@ -38,6 +38,7 @@ use super::coord::{scalar_len, ScalarPos};
 use super::delta::{apply_delta, diff_docs, splice_text, StructureDelta};
 use super::gravity;
 use super::history::{DocHistory, HistoryEntry};
+use super::hooks::PlanTransforms;
 use super::journal::{JournalTxnId, StructureJournal};
 use super::node_id::{NodeId, NodeIdAllocator};
 use super::normalize::normalize_structure;
@@ -131,6 +132,14 @@ pub enum DocError {
     Unrepairable(InvariantViolation),
     /// A journal inverse could not be applied (structural undo).
     Delta(super::delta::DeltaError),
+    /// A plan-stage value transform (see [`super::hooks`]) rejected the
+    /// operation. The transaction is aborted and the state is
+    /// unchanged; `transform` is the registered name of the transform
+    /// that rejected, `reason` is its own rejection message.
+    PlanTransform {
+        transform: String,
+        reason: String,
+    },
 }
 
 impl From<RepairError> for DocError {
@@ -152,7 +161,10 @@ pub struct Transaction {
 /// The document state the entry point operates on: the document value,
 /// its NodeId allocator, the structure journal, the selection (state,
 /// not document content — design section 2.1; see [`super::selection`])
-/// and the undo/redo wiring (see [`super::history`]).
+/// and the undo/redo wiring (see [`super::history`]), plus the
+/// plan-transform registry (see [`super::hooks`]): host configuration,
+/// not document content — it is not journalled and does not take part
+/// in undo/redo.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DocState {
     pub doc: Doc,
@@ -160,6 +172,7 @@ pub struct DocState {
     pub journal: StructureJournal,
     pub selection: Selection,
     pub history: DocHistory,
+    pub transforms: PlanTransforms,
 }
 
 impl DocState {
@@ -180,6 +193,7 @@ impl DocState {
             journal: StructureJournal::new(),
             selection: Selection::caret(0),
             history: DocHistory::new(),
+            transforms: PlanTransforms::new(),
         }
     }
 
@@ -212,7 +226,16 @@ impl DocState {
 
 /// The single commit entry point (design section 4.1). Plan-then-commit:
 /// on `Err` the input state is untouched.
+///
+/// The plan stage runs first, before anything is cloned or compiled:
+/// the state's registered plan transforms (see [`super::hooks`]) fold
+/// over the `Op` value in registration order. The transformed value is
+/// then compiled and committed exactly like a directly supplied one, so
+/// every law stated over committed transactions (transport, journal,
+/// selective undo) speaks about the transformed value unchanged. A
+/// transform rejection aborts here, with the input state untouched.
 pub fn apply(state: &DocState, op: Op) -> Result<(DocState, Transaction), DocError> {
+    let op = state.transforms.run(op)?;
     let mut planned = state.clone();
     let before = planned.doc.clone();
     match &op {
