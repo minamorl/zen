@@ -5162,7 +5162,9 @@ mod tests {
             utf8::Text,
         },
         workspace::{
-            annotations::{AnnotationId, AnnotationKey, CollapsePolicy, NamespaceId},
+            annotations::{
+                AnnotationId, AnnotationKey, AnnotationLayer, CollapsePolicy, NamespaceId,
+            },
             buffer_lifecycle::ClosePolicy,
             context::{
                 ContextBudget, ContextPack, ContextRequest, ContextScope, ContextTarget,
@@ -6385,6 +6387,7 @@ mod tests {
         spec: &RefAnnotation,
     ) -> HostAnnotation {
         let metadata = AnnotationMetadata {
+            layer: AnnotationLayer::Presentation,
             key,
             owner,
             priority: spec.priority,
@@ -8195,6 +8198,7 @@ mod tests {
                         right_gravity: false,
                         end_right_gravity: true,
                         metadata: AnnotationMetadata {
+                            layer: AnnotationLayer::Presentation,
                             key,
                             owner: human,
                             priority: 65536,
@@ -8221,6 +8225,7 @@ mod tests {
                         start_affinity: Affinity::Left,
                         end_affinity: Affinity::Right,
                         metadata: AnnotationMetadata {
+                            layer: AnnotationLayer::Presentation,
                             key,
                             owner: human,
                             priority: 1,
@@ -12006,6 +12011,7 @@ mod tests {
             front_advance: false,
             rear_advance: true,
             metadata: AnnotationMetadata {
+                layer: AnnotationLayer::Presentation,
                 key: ov_key,
                 owner: human,
                 priority: 12,

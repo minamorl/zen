@@ -22,7 +22,9 @@ use crate::editor::text::utf8::{ByteOffset, Text};
 use crate::editor::workspace::annotation_mapping::{
     self, AnnotationMappingError, MappingRevisions, RevisionedMap,
 };
-use crate::editor::workspace::annotations::{Annotation, AnnotationKey, CollapsePolicy};
+use crate::editor::workspace::annotations::{
+    Annotation, AnnotationKey, AnnotationLayer, CollapsePolicy,
+};
 
 /// Workspace fields that frontend marks do not all carry natively.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -31,6 +33,7 @@ pub struct AnnotationMetadata {
     pub owner: ActorId,
     pub priority: u32,
     pub collapse: CollapsePolicy,
+    pub layer: AnnotationLayer,
     pub label: String,
 }
 impl From<&Annotation> for AnnotationMetadata {
@@ -40,6 +43,7 @@ impl From<&Annotation> for AnnotationMetadata {
             owner: a.owner,
             priority: a.priority,
             collapse: a.collapse,
+            layer: a.layer,
             label: a.label.clone(),
         }
     }
@@ -54,6 +58,7 @@ impl AnnotationMetadata {
             end_affinity: end,
             priority: self.priority,
             collapse: self.collapse,
+            layer: self.layer,
             label: self.label.clone(),
         }
     }
@@ -308,6 +313,7 @@ mod tests {
             span: ByteSpan::validate_in(text, start, end).unwrap(),
             start_affinity: sa,
             end_affinity: ea,
+            layer: AnnotationLayer::Presentation,
             priority: 17,
             collapse: CollapsePolicy::Evict,
             label: "label".into(),

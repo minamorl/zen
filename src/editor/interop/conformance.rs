@@ -74,7 +74,7 @@ use crate::editor::{
     },
     text::{anchors::Affinity, lines::LineIndex, span::ByteSpan, utf8::Text},
     workspace::{
-        annotations::{Annotation, AnnotationKey, CollapsePolicy},
+        annotations::{Annotation, AnnotationKey, AnnotationLayer, CollapsePolicy},
         buffer_lifecycle::ClosePolicy,
         selections::{Direction, Selection},
         session::{SessionError, WorkspaceSession},
@@ -2383,6 +2383,7 @@ impl AdapterHarness {
                         }
                     })?;
                 let core = Annotation {
+                    layer: AnnotationLayer::Presentation,
                     key: *key,
                     owner: *actor,
                     span,
@@ -4642,6 +4643,7 @@ mod tests {
             target: Revision::new(1),
         };
         let core_ann = Annotation {
+            layer: AnnotationLayer::Presentation,
             key: ann_key(0, 42),
             owner: actor,
             span: ByteSpan::validate_in(&before, 1, 5).unwrap(),

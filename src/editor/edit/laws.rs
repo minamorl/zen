@@ -70,7 +70,9 @@ mod tests {
         utf8::Text,
     };
     use crate::editor::workspace::{
-        annotations::{Annotation, AnnotationId, AnnotationKey, CollapsePolicy, NamespaceId},
+        annotations::{
+            Annotation, AnnotationId, AnnotationKey, AnnotationLayer, CollapsePolicy, NamespaceId,
+        },
         bookmarks::{Bookmark, BookmarkName},
         catalog::BufferCatalog,
         registers::{KillRings, RegisterEntry, RegisterKind, RegisterName, RegisterStore},
@@ -1062,6 +1064,7 @@ mod tests {
             .set_overlay(
                 actor,
                 Annotation {
+                    layer: AnnotationLayer::Presentation,
                     key: AnnotationKey {
                         buffer,
                         namespace: NamespaceId::new(1),

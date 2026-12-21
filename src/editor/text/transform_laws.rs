@@ -43,7 +43,8 @@ mod tests {
         self, AnnotationMappingError, MappingRevisions, RevisionedMap,
     };
     use crate::editor::workspace::annotations::{
-        Annotation, AnnotationId, AnnotationKey, AnnotationStore, CollapsePolicy, NamespaceId,
+        Annotation, AnnotationId, AnnotationKey, AnnotationLayer, AnnotationStore, CollapsePolicy,
+        NamespaceId,
     };
     use crate::editor::workspace::catalog::BufferCatalog;
     use crate::editor::workspace::version::Revision;
@@ -292,6 +293,7 @@ mod tests {
         collapse: CollapsePolicy,
     ) -> Annotation {
         Annotation {
+            layer: AnnotationLayer::Presentation,
             key: AnnotationKey {
                 buffer,
                 namespace: NamespaceId::new(1),
