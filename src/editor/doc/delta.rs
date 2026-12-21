@@ -163,6 +163,219 @@ pub fn diff_docs(before: &Doc, after: &Doc) -> StructureDelta {
     delta
 }
 
+/// Recorded spans are authoritative (lane E2 correction to step 2's
+/// transport): gravity transport is a *typing* rule, and it can stretch
+/// an unrecorded survivor over text that the delta's own recorded spans
+/// claim. Two counterexamples, both from undoing deletions:
+///
+/// - deleting a following block and undoing it re-inserts `"\ncd"` at
+///   the preceding block's end; right-gravity transport stretched the
+///   preceding block over the restored text and the restored block
+///   landed inside it;
+/// - a text replacement spanning a block boundary (deleting `b\nc`
+///   from `ab\ncd`, fusing the blocks into `ad`) leaves the preceding
+///   block's span value unchanged, so the delta does not record it —
+///   yet undoing the fusion must hand the suffix character back to the
+///   restored block, which pure transport cannot know.
+///
+/// So after the recorded values are set (step 3), any *unrecorded* block
+/// that overlaps a recorded block yields: it is trimmed to the recorded
+/// block's boundary, stepping over the single terminator between
+/// sibling blocks when there is one. A container survivor that wholly
+/// contains the recorded block is not trimmed (the recorded block is
+/// its child, legitimately inside it). Inline spans are not clamped:
+/// they form no partition, so overlap is not by itself an error.
+fn clamp_survivors_to_recorded(out: &mut Doc, delta: &StructureDelta) {
+    let recorded: Vec<BlockSpan> = delta
+        .blocks_added
+        .iter()
+        .cloned()
+        .chain(delta.blocks_changed.iter().map(|(_, new)| new.clone()))
+        .collect();
+    if recorded.is_empty() {
+        return;
+    }
+    let recorded_nodes: Vec<NodeId> = recorded.iter().map(|b| b.node).collect();
+    let text: Vec<char> = out.text.chars().collect();
+    // A few passes: trimming one survivor can only shrink it, so this
+    // converges immediately in practice; the bound is a safeguard.
+    for _ in 0..4 {
+        let mut changed = false;
+        for i in 0..out.structure.blocks.len() {
+            let b = out.structure.blocks[i].clone();
+            if recorded_nodes.contains(&b.node) {
+                continue;
+            }
+            for r in &recorded {
+                let overlaps =
+                    b.start.offset() < r.end.offset() && r.start.offset() < b.end.offset();
+                if !overlaps {
+                    continue;
+                }
+                let contained_by_container = b.kind.is_container()
+                    && b.start.offset() <= r.start.offset()
+                    && r.end.offset() <= b.end.offset();
+                if contained_by_container {
+                    continue;
+                }
+                let mut nb = b.clone();
+                if b.start.offset() <= r.start.offset() && b.end.offset() > r.start.offset() {
+                    // Survivor reaches into the recorded block from the
+                    // left: end it at the recorded block's start, minus
+                    // the terminator that separates the two siblings.
+                    let mut end = r.start.offset();
+                    if end > b.start.offset() && end >= 1 && text.get(end - 1) == Some(&'\n') {
+                        end -= 1;
+                    }
+                    nb.end = super::coord::ScalarPos(end);
+                }
+                if b.start.offset() >= r.start.offset() && b.start.offset() < r.end.offset() {
+                    // Survivor starts inside the recorded block: start
+                    // it after the recorded block, plus its terminator.
+                    let mut start = r.end.offset();
+                    if text.get(start) == Some(&'\n') {
+                        start += 1;
+                    }
+                    nb.start = super::coord::ScalarPos(start);
+                }
+                if nb.start <= nb.end && nb != b {
+                    out.structure.blocks[i] = nb;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// Gap filling (the second half of the lane E2 correction): gravity
+/// transport can also *shrink* an unrecorded survivor so that text it
+/// must own is left uncovered — deleting `b\nc` from `ab\ncd` clamps
+/// the fused block's end to the deletion start, orphaning the suffix
+/// character the fusion assigns to it. After the overlap clamp, walk
+/// the leaf blocks in document order (containers add no characters of
+/// their own, so the leaves plus their single terminators tile the
+/// text in any valid document) and close every gap: a gap after a leaf
+/// extends that leaf over the gap (up to the next leaf's terminator);
+/// a gap before the first leaf pulls its start back. Container spans
+/// are then refitted to their children. Both corrections are no-ops on
+/// any candidate that already satisfies the partition invariant, so
+/// they only ever move spans that transport left in an invalid state.
+fn fill_partition_gaps(out: &mut Doc) {
+    let text: Vec<char> = out.text.chars().collect();
+    let len = text.len();
+    let mut leaves: Vec<usize> = (0..out.structure.blocks.len())
+        .filter(|&i| {
+            let b = &out.structure.blocks[i];
+            !b.kind.is_container() && !b.kind.is_zero_width() && out.is_leaf_block(b)
+        })
+        .collect();
+    leaves.sort_by_key(|&i| {
+        let b = &out.structure.blocks[i];
+        (b.start.offset(), b.end.offset())
+    });
+    let mut cursor = 0usize;
+    let mut prev: Option<usize> = None;
+    for &i in &leaves {
+        let b = out.structure.blocks[i].clone();
+        if b.start.offset() > cursor {
+            let is_terminator_gap =
+                b.start.offset() == cursor + 1 && text.get(cursor) == Some(&'\n');
+            if !is_terminator_gap {
+                match prev {
+                    Some(p) => {
+                        let mut end = b.start.offset();
+                        if end >= 1 && text.get(end - 1) == Some(&'\n') {
+                            end -= 1;
+                        }
+                        if end > out.structure.blocks[p].end.offset() {
+                            out.structure.blocks[p].end = super::coord::ScalarPos(end);
+                        }
+                    }
+                    None => {
+                        out.structure.blocks[i].start = super::coord::ScalarPos(cursor);
+                    }
+                }
+            }
+        }
+        let b = &out.structure.blocks[i];
+        cursor = cursor.max(b.end.offset());
+        prev = Some(i);
+    }
+    if cursor < len {
+        let is_trailing_terminator = cursor + 1 == len && text.get(cursor) == Some(&'\n');
+        if !is_trailing_terminator {
+            if let Some(p) = prev {
+                out.structure.blocks[p].end = super::coord::ScalarPos(len);
+            }
+        }
+    }
+    // Refit container spans to their (possibly adjusted) children.
+    let mut containers: Vec<usize> = (0..out.structure.blocks.len())
+        .filter(|&i| out.structure.blocks[i].kind.is_container())
+        .collect();
+    containers.sort_by_key(|&i| std::cmp::Reverse(out.structure.blocks[i].len()));
+    for _ in 0..2 {
+        for &i in &containers {
+            let container = out.structure.blocks[i].clone();
+            let children = out.children_of(&container);
+            if children.is_empty() {
+                continue;
+            }
+            let start = children.iter().map(|c| c.start.offset()).min().unwrap();
+            let end = children.iter().map(|c| c.end.offset()).max().unwrap();
+            out.structure.blocks[i].start = super::coord::ScalarPos(start);
+            out.structure.blocks[i].end = super::coord::ScalarPos(end);
+        }
+    }
+}
+
+/// Inline splitting (the third part of the lane E2 correction): the
+/// same transport that stretches a survivor block can stretch a
+/// survivor *inline* across a block boundary the delta restores —
+/// undoing the deletion of a block re-inserts its text at the
+/// preceding block's end, and a right-gravity inline end rides over
+/// the restored boundary. Repair rule R3 states the invariant's
+/// resolution (an inline span never crosses a block boundary; it is
+/// split at the boundary), so the split is applied here too, followed
+/// by the section 4.3 normalization, which merges the same-kind
+/// duplicates the split can create against recorded spans. Both are
+/// no-ops on already-valid, already-normalized documents — in
+/// particular on every exact restoration of a committed state.
+fn split_inlines_at_block_boundaries(out: &mut Doc) {
+    let leaves: Vec<(usize, usize)> = out
+        .structure
+        .blocks
+        .iter()
+        .filter(|b| !b.kind.is_container())
+        .map(|b| (b.start.offset(), b.end.offset()))
+        .collect();
+    let mut split: Vec<super::span::InlineSpan> = Vec::new();
+    for s in &out.structure.inlines {
+        let pieces: Vec<(usize, usize)> = leaves
+            .iter()
+            .map(|&(ls, le)| (s.start.offset().max(ls), s.end.offset().min(le)))
+            .filter(|&(ps, pe)| ps < pe)
+            .collect();
+        if pieces.len() == 1 && pieces[0] == (s.start.offset(), s.end.offset()) {
+            split.push(s.clone());
+        } else {
+            for (ps, pe) in pieces {
+                split.push(super::span::InlineSpan {
+                    kind: s.kind.clone(),
+                    start: super::coord::ScalarPos(ps),
+                    end: super::coord::ScalarPos(pe),
+                });
+            }
+        }
+    }
+    out.structure.inlines = split;
+    let (structure, _) = super::normalize::normalize_structure(&out.structure);
+    out.structure = structure;
+}
+
 /// Why applying a delta failed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeltaError {
@@ -249,6 +462,15 @@ pub fn apply_delta(doc: &Doc, delta: &StructureDelta) -> Result<Doc, DeltaError>
         .inlines
         .extend(delta.inlines_added.iter().cloned());
 
+    // 3.5. Recorded spans are authoritative: unrecorded survivors that
+    // gravity transport stretched over recorded territory yield to the
+    // recorded spans, and any text left uncovered by a shrunken
+    // survivor is re-covered (see `clamp_survivors_to_recorded` and
+    // `fill_partition_gaps`).
+    clamp_survivors_to_recorded(&mut out, delta);
+    fill_partition_gaps(&mut out);
+    split_inlines_at_block_boundaries(&mut out);
+
     out.validate().map_err(DeltaError::Invariant)?;
     // Canonical span order (document order) so equal documents compare
     // equal regardless of the path that produced them.
@@ -322,5 +544,69 @@ mod tests {
         let restored = apply_delta(&after, &delta.inverse()).unwrap();
         assert_eq!(restored.text, before.text);
         assert_eq!(restored.structure.blocks.len(), 2);
+    }
+
+    #[test]
+    fn alg__delta__undo_delete_of_following_block__law__law() {
+        // Lane E2 counterexample: undoing the deletion of a following
+        // block re-inserts "\ncd" exactly at the preceding block's end.
+        // The preceding block is unrecorded in the delta and must keep
+        // its span; the re-added block claims the inserted text.
+        let after = two_paragraphs();
+        let before = Doc::new(
+            "ab".to_string(),
+            Structure {
+                blocks: vec![block(1, BlockKind::Paragraph, 0, 2)],
+                inlines: vec![],
+            },
+            Meta::default(),
+        );
+        let deletion = diff_docs(&after, &before);
+        let restored = apply_delta(&before, &deletion.inverse()).unwrap();
+        assert_eq!(restored.text, after.text);
+        let mut got: Vec<_> = restored
+            .structure
+            .blocks
+            .iter()
+            .map(|b| (b.node, b.start.offset(), b.end.offset()))
+            .collect();
+        got.sort();
+        assert_eq!(got, vec![(NodeId(1), 0, 2), (NodeId(2), 3, 5)]);
+    }
+
+    #[test]
+    fn alg__delta__undo_cross_boundary_fusion__law__law() {
+        // Lane E2 counterexample: deleting "b\nc" from "ab\ncd" fuses
+        // the blocks into "ad" and leaves the preceding block's span
+        // value unchanged, so the delta does not record it. Undoing the
+        // fusion must still hand the suffix character back to the
+        // restored second block: the recorded span is authoritative
+        // over the survivor's gravity transport.
+        let before = two_paragraphs();
+        let fused = Doc::new(
+            "ad".to_string(),
+            Structure {
+                blocks: vec![block(1, BlockKind::Paragraph, 0, 2)],
+                inlines: vec![],
+            },
+            Meta::default(),
+        );
+        let delta = diff_docs(&before, &fused);
+        assert!(
+            delta.blocks_changed.is_empty(),
+            "the survivor is unrecorded"
+        );
+        let applied = apply_delta(&before, &delta).unwrap();
+        assert_eq!(applied.text, "ad");
+        let restored = apply_delta(&fused, &delta.inverse()).unwrap();
+        assert_eq!(restored.text, before.text);
+        let mut got: Vec<_> = restored
+            .structure
+            .blocks
+            .iter()
+            .map(|b| (b.node, b.start.offset(), b.end.offset()))
+            .collect();
+        got.sort();
+        assert_eq!(got, vec![(NodeId(1), 0, 2), (NodeId(2), 3, 5)]);
     }
 }
